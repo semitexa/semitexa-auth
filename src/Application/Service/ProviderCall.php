@@ -63,7 +63,7 @@ final class ProviderCall
 
     /**
      * With the provider's own word for it where that is one, as RFC 6749 has them (`invalid_grant`), and not
-     * something of what was sent, said back.
+     * something with what was sent in it.
      *
      * @param array<mixed> $answer
      * @param list<string> $sent
@@ -73,7 +73,8 @@ final class ProviderCall
         $error = $answer['error'] ?? null;
         $said = match (true) {
             $error === null => '',
-            is_string($error) && preg_match('/^[a-z]+(_[a-z]+)*$/D', $error) === 1 && strlen($error) <= 64 && !in_array($error, $sent, true) => ", '{$error}'",
+            is_string($error) && preg_match('/^[a-z]+(_[a-z]+)*$/D', $error) === 1 && strlen($error) <= 64
+                && !array_any($sent, static fn (string $value): bool => $value !== '' && str_contains($error, $value)) => ", '{$error}'",
             default => ', with an error that is no word',
         };
 

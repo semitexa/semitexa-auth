@@ -39,7 +39,7 @@ final class IdToken
         $nonce = $claims['nonce'] ?? null;
         $expires = $claims['exp'] ?? null;
         $wrong = match (true) {
-            !is_string($claims['iss'] ?? null) || !in_array($claims['iss'], $issuers, true) => 'it is of another issuer',
+            !is_string($claims['iss'] ?? null) || $claims['iss'] === '' || !in_array($claims['iss'], $issuers, true) => 'it is of another issuer',
             // Meant for this application alone: one that names others too may have been passed on by them.
             $clientId === '' || $audience !== [$clientId] => 'it is for another application',
             isset($claims['azp']) && $claims['azp'] !== $clientId => 'it was asked for by another application',

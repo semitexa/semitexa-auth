@@ -84,7 +84,7 @@ final class ExternalSignInTest extends TestCase
         yield 'no state' => [static fn (string $state): array => ['state' => '']];
         yield 'the address of another provider' => [static fn (string $state): array => ['provider' => 'two']];
         yield 'after ten minutes' => [static fn (string $state): array => ['now' => self::NOW + 601]];
-        yield 'before it began' => [static fn (string $state): array => ['now' => self::NOW - 1]];
+        yield 'before it began' => [static fn (string $state): array => ['now' => self::NOW - 61]];
     }
 
     /** @param \Closure(string): array{browser?: string, provider?: string, state?: string, now?: int} $of */
@@ -124,14 +124,45 @@ final class ExternalSignInTest extends TestCase
     public function the_last_one_begun_is_the_one_under_way(): void
     {
         $signIn = self::signIn(self::provider('one'));
-        $first = $this->begin($signIn, 'browser-a')['state'];
-        $last = $this->begin($signIn, 'browser-a')['state'];
-
-        self::assertNotSame($first, $last);
         $finish = fn (string $state): ?ExternalSignInRefusal => $this->inBrowser('browser-a', static fn (Session $session): ?ExternalSignInRefusal => self::refusal(
             static fn () => $signIn->finish($session, 'one', $state, 'code-1', now: self::NOW + 1),
         ));
-        self::assertNull($finish($last));
+        $first = $this->begin($signIn, 'browser-a')['state'];
+        $this->begin($signIn, 'browser-a');
+        self::assertSame(ExternalSignInRefusal::Expired, $finish($first));
+        $this->begin($signIn, 'browser-a');
+        self::assertNull($finish($this->begin($signIn, 'browser-a')['state']));
+    }
+
+    /** Two servers of one site, a second apart, and a provider that answers at once. */
+    #[Test]
+    public function a_clock_that_is_a_little_behind_turns_nobody_away(): void
+    {
+        $signIn = self::signIn(self::provider('one'));
+        $state = $this->begin($signIn, 'browser-a')['state'];
+
+        self::assertSame('42', $this->inBrowser('browser-a', static fn (Session $session): string => $signIn->finish($session, 'one', $state, 'code-1', now: self::NOW - 59)->subject));
+    }
+
+    /** Anyone can open the address, as often as they like. */
+    #[Test]
+    public function an_answer_to_nothing_leaves_no_session_behind(): void
+    {
+        $session = $this->browser('browser-b');
+
+        self::assertSame(ExternalSignInRefusal::Expired, self::refusal(static fn () => self::signIn(self::provider('one'))->finish($session, 'one', 'state', 'code-1')));
+        self::assertFalse($session->isWorthStoring());
+    }
+
+    #[Test]
+    public function a_provider_that_cannot_say_where_to_go_is_told_as_any_other_failure(): void
+    {
+        $signIn = self::signIn(self::provider('one', sends: static fn () => throw new HttpTransportException(HttpTransportKind::Connect, 'GET', 'https://one.example/.well-known/openid-configuration', 'refused')));
+        $session = $this->browser('browser-a');
+
+        self::assertSame(ExternalSignInRefusal::ProviderFailed, self::refusal(static fn () => $signIn->begin($session, 'one', self::BACK)));
+        self::assertStringContainsString('failed (connect)', (string) file_get_contents($this->log));
+        self::assertFalse($session->isWorthStoring(), 'nothing was begun');
     }
 
     /** @return iterable<string, array{?\Closure, string, ExternalSignInRefusal, ?string}> what the adapter does, the error that came back, why, and what the log says */
@@ -154,11 +185,18 @@ final class ExternalSignInTest extends TestCase
         $signIn = self::signIn(self::provider('one', answer: $answer));
         $state = $this->begin($signIn, 'browser-a')['state'];
 
-        $said = $this->inBrowser('browser-a', static fn (Session $session): ?ExternalSignInRefusal => self::refusal(
-            static fn () => $signIn->finish($session, 'one', $state, 'secret-code', $error, self::NOW + 1),
-        ));
+        $said = $this->inBrowser('browser-a', static function (Session $session) use ($signIn, $state, $error): ?ExternalSignInException {
+            try {
+                $signIn->finish($session, 'one', $state, 'secret-code', $error, self::NOW + 1);
+            } catch (ExternalSignInException $e) {
+                return $e;
+            }
 
-        self::assertSame($why, $said);
+            return null;
+        });
+
+        self::assertSame($why, $said?->why);
+        self::assertStringNotContainsString('secret-code', (string) $said, 'with all that it was thrown over');
         $log = (string) file_get_contents($this->log);
         if ($logged === null) {
             self::assertSame('', $log, 'nothing is broken');
@@ -174,9 +212,9 @@ final class ExternalSignInTest extends TestCase
     #[Test]
     public function only_a_configured_provider_is_offered_and_begun(): void
     {
-        $signIn = self::signIn(self::provider('zed', 'Alpha'), self::provider('one', 'Beta'), self::provider('off', configured: false));
+        $signIn = self::signIn(self::provider('one', 'Beta'), self::provider('off', configured: false), self::provider('zed', 'alpha'));
 
-        self::assertSame(['Alpha', 'Beta'], array_map(static fn (ExternalSignInProviderInterface $of): string => $of->name(), $signIn->offered()));
+        self::assertSame(['alpha', 'Beta'], array_map(static fn (ExternalSignInProviderInterface $of): string => $of->name(), $signIn->offered()));
         $session = $this->browser('browser-a');
         foreach (['off', 'nobody', ''] as $id) {
             self::assertSame(ExternalSignInRefusal::Unavailable, self::refusal(static fn () => $signIn->begin($session, $id, self::BACK)));
@@ -198,7 +236,10 @@ final class ExternalSignInTest extends TestCase
         );
 
         self::assertSame(['one'], array_map(static fn (ExternalSignInProviderInterface $of): string => $of->name(), $signIn->offered()));
-        self::assertSame(6, substr_count((string) file_get_contents($this->log), 'A sign-in provider is left out'));
+        $log = (string) file_get_contents($this->log);
+        self::assertSame(6, substr_count($log, 'A sign-in provider is left out'));
+        self::assertStringContainsString("another one is called 'one' too", $log);
+        self::assertStringNotContainsString('s3cr3t', $log, 'what an adapter says may quote its settings');
     }
 
     #[Test]
@@ -213,6 +254,19 @@ final class ExternalSignInTest extends TestCase
         foreach ([$of('ada@example.com', true, ''), $of('ada@example.com', true, str_repeat('4', 256)), $of('ada@example.com', true, issuer: '')] as $nobody) {
             self::assertSame(ExternalSignInRefusal::ProviderFailed, self::refusal($nobody));
         }
+    }
+
+    /** Whoever runs the other server chooses it, and it is shown here. */
+    #[Test]
+    public function a_name_is_one_short_line(): void
+    {
+        $named = static fn (string $name): string => new ExternalIdentity('one', 'https://one.example', '42', 'ada@example.com', true, $name)->name;
+
+        self::assertSame('Ada L.', $named(" Ada\r\n\u{202E}\u{00A0} L.\0"));
+        self::assertSame(str_repeat('Ї', 120), $named(str_repeat('Ї', 5000)));
+        self::assertSame("\u{0639}\u{0644}\u{06CC}\u{200C}\u{0631}\u{0636}\u{0627}", $named("\u{0639}\u{0644}\u{06CC}\u{200C}\u{0631}\u{0636}\u{0627}"), 'a name written with a joiner');
+        self::assertSame(str_repeat('a', 119), $named(str_repeat('a', 119) . ' b'));
+        self::assertSame(['', ''], [$named("\t "), $named("\xFF")]);
     }
 
     /** @return array<string, string> what the provider was told in the address */
@@ -278,18 +332,18 @@ final class ExternalSignInTest extends TestCase
     }
 
     /** @param ?string $name as $configured: null where that itself cannot be said */
-    private static function provider(string $id, ?string $name = '', ?bool $configured = true, ?\Closure $answer = null): object
+    private static function provider(string $id, ?string $name = '', ?bool $configured = true, ?\Closure $answer = null, ?\Closure $sends = null): object
     {
-        return new class ($id, $name !== '' ? $name : $id, $configured, $answer) implements ExternalSignInProviderInterface {
+        return new class ($id, $name !== '' ? $name : $id, $configured, $answer, $sends) implements ExternalSignInProviderInterface {
             /** @var list<array{string, ExternalSignInAttempt}> */
             public array $asked = [];
-            public function __construct(private string $id, private ?string $name, private ?bool $configured, private ?\Closure $answer) {}
+            public function __construct(private string $id, private ?string $name, private ?bool $configured, private ?\Closure $answer, private ?\Closure $sends) {}
             public function id(): string { return $this->id; }
             public function name(): string { return $this->name ?? throw new \RuntimeException('no name'); }
-            public function isConfigured(): bool { return $this->configured ?? throw new \RuntimeException('no settings'); }
+            public function isConfigured(): bool { return $this->configured ?? throw new \RuntimeException('client_secret "s3cr3t" is too short'); }
             public function authorizationUrl(ExternalSignInAttempt $attempt): string
             {
-                return 'https://one.example/authorize?' . http_build_query(['state' => $attempt->state, 'nonce' => $attempt->nonce, 'challenge' => $attempt->challenge(), 'redirect_uri' => $attempt->redirectUri]);
+                return $this->sends !== null ? ($this->sends)() : 'https://one.example/authorize?' . http_build_query(['state' => $attempt->state, 'nonce' => $attempt->nonce, 'challenge' => $attempt->challenge(), 'redirect_uri' => $attempt->redirectUri]);
             }
             public function identify(#[\SensitiveParameter] string $code, ExternalSignInAttempt $attempt): ExternalIdentity
             {

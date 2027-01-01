@@ -30,6 +30,9 @@ final class ExternalSignIn
     /** In seconds: to sign in at the provider, with a second factor, and agree. */
     public const int LIFETIME = 600;
 
+    /** In seconds: how far the clocks of two servers of one site may be apart. */
+    private const int CLOCKS_APART = 60;
+
     #[InjectAsReadonly]
     protected ExternalSignInProviders $providers;
 
@@ -44,7 +47,7 @@ final class ExternalSignIn
      *
      * @param string $redirectUri where the provider sends the browser back to, as the project states it and as it is
      *        registered there; never made of the request's Host header
-     * @throws ExternalSignInException no such provider is configured here
+     * @throws ExternalSignInException no such provider is configured here, or it cannot say where to send them
      */
     public function begin(SessionInterface $session, string $provider, string $redirectUri, ?int $now = null): string
     {
@@ -57,7 +60,7 @@ final class ExternalSignIn
             redirectUri: $redirectUri,
             startedAt: $now ?? time(),
         );
-        $url = $adapter->authorizationUrl($attempt);
+        $url = $this->ask($provider, static fn (): string => $adapter->authorizationUrl($attempt));
         $session->setPayload(ExternalSignInSegment::of($attempt));
 
         return $url;
@@ -80,12 +83,14 @@ final class ExternalSignIn
     ): ExternalIdentity {
         $now ??= time();
         $attempt = $session->getPayload(ExternalSignInSegment::class)->attempt();
-        // Over, whatever comes of it: the same address opened again finds nothing to compare with. Opened twice at the
-        // same moment, it is the same browser with the same code, which the provider takes from one of them.
-        $session->setPayload(new ExternalSignInSegment());
+        if ($attempt !== null) {
+            // Over, whatever comes of it: the same address opened again finds nothing to compare with. Opened twice at
+            // the same moment, it is the same browser with the same code, which the provider takes from one of them.
+            $session->setPayload(new ExternalSignInSegment());
+        }
 
         if ($attempt === null || $attempt->provider !== $provider || !hash_equals($attempt->state, $state)
-            || $now < $attempt->startedAt || $now - $attempt->startedAt > self::LIFETIME) {
+            || $now < $attempt->startedAt - self::CLOCKS_APART || $now - $attempt->startedAt > self::LIFETIME) {
             throw new ExternalSignInException(ExternalSignInRefusal::Expired);
         }
         if ($error !== '') {
@@ -97,21 +102,34 @@ final class ExternalSignIn
             throw $this->failed($provider, 'it sent the browser back without a code');
         }
         $adapter = $this->provider($provider);
-        try {
-            $identity = $adapter->identify($code, $attempt);
-        } catch (ExternalSignInException $e) {
-            throw $e->why === ExternalSignInRefusal::ProviderFailed ? $this->failed($provider, $e->getMessage(), $e) : $e;
-        } catch (HttpTransportException $e) {
-            throw $this->failed($provider, $e->getMessage(), $e); // made for a log: nothing that was sent is in it
-        } catch (\Throwable $e) {
-            // Not its message: whatever the adapter holds may be in that, the code as well.
-            throw $this->failed($provider, $e::class . ' at ' . basename($e->getFile()) . ':' . $e->getLine(), $e);
-        }
+        $identity = $this->ask($provider, static fn (): ExternalIdentity => $adapter->identify($code, $attempt));
         if ($identity->provider !== $provider) {
             throw $this->failed($provider, 'its adapter named somebody of ' . self::word($identity->provider));
         }
 
         return $identity;
+    }
+
+    /**
+     * What the adapter answers.
+     *
+     * @template T
+     * @param \Closure(): T $it
+     * @return T
+     * @throws ExternalSignInException whatever it threw, in the log without what was sent
+     */
+    private function ask(string $provider, \Closure $it): mixed
+    {
+        try {
+            return $it();
+        } catch (ExternalSignInException $e) {
+            throw $e->why === ExternalSignInRefusal::ProviderFailed ? $this->failed($provider, $e->getMessage(), $e) : $e;
+        } catch (HttpTransportException $e) {
+            throw $this->failed($provider, $e->getMessage(), $e); // made for a log: nothing that was sent is in it
+        } catch (\Throwable $e) {
+            // Neither its message nor the exception itself: whatever the adapter holds may be in them, the code as well.
+            throw $this->failed($provider, $e::class . ' at ' . basename($e->getFile()) . ':' . $e->getLine());
+        }
     }
 
     /** @throws ExternalSignInException */

@@ -76,10 +76,10 @@ final class ProviderAnswersTest extends TestCase
     #[Test]
     public function nothing_matches_nothing(): void
     {
-        foreach ([['', 'nonce-1', ['aud' => '']], ['this-site', '', ['nonce' => '']]] as [$clientId, $nonce, $instead]) {
+        foreach ([['', 'nonce-1', ['aud' => '']], ['this-site', '', ['nonce' => '']], ['this-site', 'nonce-1', ['iss' => '']]] as [$clientId, $nonce, $instead]) {
             $refused = false;
             try {
-                IdToken::claims(self::token($instead + self::GOOD), ['https://gitlab.example'], $clientId, self::attempt($nonce), self::NOW);
+                IdToken::claims(self::token($instead + self::GOOD), ['https://gitlab.example', ''], $clientId, self::attempt($nonce), self::NOW);
             } catch (ExternalSignInException) {
                 $refused = true;
             }
@@ -110,6 +110,7 @@ final class ProviderAnswersTest extends TestCase
         yield 'an error beside a token' => [HttpResponse::make(200, '{"error":"x","access_token":"t-1"}'), "the token: status 200, 'x'"];
         yield 'a refusal' => [HttpResponse::make(401, '{"error":"invalid client\nforged"}'), 'the token: status 401, with an error that is no word'];
         yield 'what was sent, said back' => [HttpResponse::make(401, '{"error":"secret"}'), 'the token: status 401, with an error that is no word'];
+        yield 'what was sent, as part of a word' => [HttpResponse::make(401, '{"error":"bad_secret"}'), 'the token: status 401, with an error that is no word'];
         yield 'what was sent, as part of it' => [HttpResponse::make(401, '{"error":"no such code: c-1"}'), 'the token: status 401, with an error that is no word'];
         yield 'no token' => [HttpResponse::make(200, '{}'), 'the token: status 200'];
         yield 'a token that is no text' => [HttpResponse::make(200, '{"access_token":["t-1"]}'), 'the token: status 200'];

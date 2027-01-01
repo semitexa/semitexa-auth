@@ -71,8 +71,12 @@ class ExternalSignInProviders
         return $installed;
     }
 
+    /** In our own words: an adapter's or the container's may quote a setting, the secret as well. */
     private static function leftOut(string $class, \Throwable $e): void
     {
-        FallbackErrorLogger::log('A sign-in provider is left out', ['class' => $class, 'error' => $e->getMessage()]);
+        FallbackErrorLogger::log('A sign-in provider is left out', [
+            'class' => $class,
+            'error' => $e->getFile() === __FILE__ ? $e->getMessage() : $e::class . ' at ' . basename($e->getFile()) . ':' . $e->getLine(),
+        ]);
     }
 }
