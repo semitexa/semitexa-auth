@@ -133,11 +133,18 @@ final class ProviderAnswersTest extends TestCase
     #[Test]
     public function a_question_carries_the_token_in_its_header_only(): void
     {
-        $http = (new FakeHttpClient())->queue(HttpResponse::make(200, '[{"id":1}]'), HttpResponse::make(403, '{"message":"no"}'));
+        $http = (new FakeHttpClient())->queue(HttpResponse::make(200, '[{"id":1}]'));
 
         self::assertSame([['id' => 1]], ProviderCall::get($http, 'https://one.example/me', 't-1', ['Accept' => 'application/vnd.one+json']));
         self::assertSame(['Bearer t-1', 'application/vnd.one+json', 'https://one.example/me'], [$http->recorded()[0]->header('Authorization'), $http->recorded()[0]->header('Accept'), $http->recorded()[0]->url]);
 
+        try {
+            ProviderCall::get($http->queue(HttpResponse::make(403, '{"error":"bad_secret"}')), 'https://one.example/me', 't-1', ['X-Api-Key' => 'secret']);
+            self::fail('the provider refused');
+        } catch (ExternalSignInException $e) {
+            self::assertSame('/me: status 403, with an error that is no word', $e->getMessage());
+        }
+        $http->queue(HttpResponse::make(403, '{"message":"no"}'));
         $this->expectExceptionMessage('/me: status 403');
         ProviderCall::get($http, 'https://one.example/me', 't-1');
     }

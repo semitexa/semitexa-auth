@@ -40,9 +40,9 @@ final class ProviderCall
      * @return array<mixed>
      * @throws ExternalSignInException
      */
-    public static function get(HttpClientInterface $http, string $url, #[\SensitiveParameter] string $accessToken, array $headers = []): array
+    public static function get(HttpClientInterface $http, string $url, #[\SensitiveParameter] string $accessToken, #[\SensitiveParameter] array $headers = []): array
     {
-        return self::json($http->get($url, ['Authorization' => 'Bearer ' . $accessToken] + $headers + ['Accept' => 'application/json'], self::options()), (string) parse_url($url, PHP_URL_PATH), [$accessToken]);
+        return self::json($http->get($url, ['Authorization' => 'Bearer ' . $accessToken] + $headers + ['Accept' => 'application/json'], self::options()), (string) parse_url($url, PHP_URL_PATH), [$accessToken, ...array_values($headers)]);
     }
 
     private static function options(): HttpCallOptions
