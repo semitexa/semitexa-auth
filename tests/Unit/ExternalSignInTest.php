@@ -14,6 +14,8 @@ use Semitexa\Auth\Domain\Enum\ExternalSignInRefusal;
 use Semitexa\Auth\Domain\Exception\ExternalSignInException;
 use Semitexa\Auth\Domain\Model\ExternalIdentity;
 use Semitexa\Auth\Domain\Model\ExternalSignInAttempt;
+use Semitexa\Core\Http\Client\HttpTransportKind;
+use Semitexa\Core\Http\Exception\HttpTransportException;
 use Semitexa\Core\Session\Session;
 use Semitexa\Core\Session\SessionHandlerInterface;
 
@@ -138,7 +140,8 @@ final class ExternalSignInTest extends TestCase
         $thrown = static fn (\Throwable $e): \Closure => static fn () => throw $e;
         yield 'the person changed their mind' => [null, 'access_denied', ExternalSignInRefusal::Cancelled, null];
         yield 'the provider failed' => [null, "server_error\nforged line", ExternalSignInRefusal::ProviderFailed, "'server_error?forged?line'"];
-        yield 'the provider is not there' => [$thrown(new \RuntimeException('the network is down')), '', ExternalSignInRefusal::ProviderFailed, 'the network is down'];
+        yield 'the provider is not there' => [$thrown(new HttpTransportException(HttpTransportKind::Connect, 'POST', 'https://one.example/token?code=secret-code', 'refused')), '', ExternalSignInRefusal::ProviderFailed, 'POST https://one.example/token failed (connect)'];
+        yield 'the adapter is broken, and says what it holds' => [$thrown(new \RuntimeException('no answer for secret-code')), '', ExternalSignInRefusal::ProviderFailed, 'RuntimeException at ExternalSignInTest.php:'];
         yield 'the provider gives no token' => [$thrown(new ExternalSignInException(ExternalSignInRefusal::ProviderFailed, 'the token: status 500')), '', ExternalSignInRefusal::ProviderFailed, 'the token: status 500'];
         yield 'the provider verified no address' => [$thrown(new ExternalSignInException(ExternalSignInRefusal::NoVerifiedEmail)), '', ExternalSignInRefusal::NoVerifiedEmail, null];
         yield 'the adapter names somebody of another provider' => [static fn () => new ExternalIdentity('two', 'https://two.example', '42', 'ada@example.com', true), '', ExternalSignInRefusal::ProviderFailed, "somebody of 'two'"];
@@ -191,10 +194,11 @@ final class ExternalSignInTest extends TestCase
             self::provider('Capital'),
             self::provider("one\n"),
             self::provider('two', configured: null),
+            self::provider('three', name: null),
         );
 
         self::assertSame(['one'], array_map(static fn (ExternalSignInProviderInterface $of): string => $of->name(), $signIn->offered()));
-        self::assertSame(5, substr_count((string) file_get_contents($this->log), 'A sign-in provider is left out'));
+        self::assertSame(6, substr_count((string) file_get_contents($this->log), 'A sign-in provider is left out'));
     }
 
     #[Test]
@@ -273,15 +277,15 @@ final class ExternalSignInTest extends TestCase
         return $signIn;
     }
 
-    /** @param ?bool $configured null where that itself cannot be said */
-    private static function provider(string $id, string $name = '', ?bool $configured = true, ?\Closure $answer = null): object
+    /** @param ?string $name as $configured: null where that itself cannot be said */
+    private static function provider(string $id, ?string $name = '', ?bool $configured = true, ?\Closure $answer = null): object
     {
         return new class ($id, $name !== '' ? $name : $id, $configured, $answer) implements ExternalSignInProviderInterface {
             /** @var list<array{string, ExternalSignInAttempt}> */
             public array $asked = [];
-            public function __construct(private string $id, private string $name, private ?bool $configured, private ?\Closure $answer) {}
+            public function __construct(private string $id, private ?string $name, private ?bool $configured, private ?\Closure $answer) {}
             public function id(): string { return $this->id; }
-            public function name(): string { return $this->name; }
+            public function name(): string { return $this->name ?? throw new \RuntimeException('no name'); }
             public function isConfigured(): bool { return $this->configured ?? throw new \RuntimeException('no settings'); }
             public function authorizationUrl(ExternalSignInAttempt $attempt): string
             {

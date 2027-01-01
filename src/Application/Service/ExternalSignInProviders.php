@@ -29,7 +29,7 @@ class ExternalSignInProviders
     /** @return array<string, ExternalSignInProviderInterface> the configured ones by id, in the order of their names */
     public function configured(): array
     {
-        $configured = [];
+        $configured = $names = [];
         foreach ($this->installed() as $provider) {
             try {
                 $id = $provider->id();
@@ -37,13 +37,14 @@ class ExternalSignInProviders
                     throw new \LogicException(isset($configured[$id]) ? "another one is called '{$id}' too" : 'its id is not small letters, digits and hyphens, 32 at most');
                 }
                 if ($provider->isConfigured()) {
+                    $names[$id] = $provider->name();
                     $configured[$id] = $provider;
                 }
             } catch (\Throwable $e) {
                 self::leftOut($provider::class, $e);
             }
         }
-        uasort($configured, static fn (ExternalSignInProviderInterface $a, ExternalSignInProviderInterface $b): int => strcasecmp($a->name(), $b->name()));
+        uksort($configured, static fn (string $a, string $b): int => strcasecmp($names[$a], $names[$b]));
 
         return $configured;
     }

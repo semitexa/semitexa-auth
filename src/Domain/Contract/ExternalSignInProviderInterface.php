@@ -7,6 +7,7 @@ namespace Semitexa\Auth\Domain\Contract;
 use Semitexa\Auth\Domain\Exception\ExternalSignInException;
 use Semitexa\Auth\Domain\Model\ExternalIdentity;
 use Semitexa\Auth\Domain\Model\ExternalSignInAttempt;
+use Semitexa\Core\Http\Exception\HttpTransportException;
 
 /**
  * An outside service people prove who they are with (OAuth 2.0, OpenID Connect). One adapter per
@@ -40,6 +41,7 @@ interface ExternalSignInProviderInterface
      * it from the implementing method.
      *
      * @throws ExternalSignInException the service does not say, or says it of no verified address
+     * @throws HttpTransportException the service could not be reached
      */
     public function identify(#[\SensitiveParameter] string $code, ExternalSignInAttempt $attempt): ExternalIdentity;
 }

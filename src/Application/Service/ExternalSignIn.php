@@ -12,6 +12,7 @@ use Semitexa\Auth\Domain\Model\ExternalSignInAttempt;
 use Semitexa\Core\Attribute\AsService;
 use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Core\Log\FallbackErrorLogger;
+use Semitexa\Core\Http\Exception\HttpTransportException;
 use Semitexa\Core\Session\SessionInterface;
 
 /**
@@ -79,7 +80,8 @@ final class ExternalSignIn
     ): ExternalIdentity {
         $now ??= time();
         $attempt = $session->getPayload(ExternalSignInSegment::class)->attempt();
-        // Over, whatever comes of it: the same address opened again finds nothing to compare with.
+        // Over, whatever comes of it: the same address opened again finds nothing to compare with. Opened twice at the
+        // same moment, it is the same browser with the same code, which the provider takes from one of them.
         $session->setPayload(new ExternalSignInSegment());
 
         if ($attempt === null || $attempt->provider !== $provider || !hash_equals($attempt->state, $state)
@@ -99,8 +101,11 @@ final class ExternalSignIn
             $identity = $adapter->identify($code, $attempt);
         } catch (ExternalSignInException $e) {
             throw $e->why === ExternalSignInRefusal::ProviderFailed ? $this->failed($provider, $e->getMessage(), $e) : $e;
+        } catch (HttpTransportException $e) {
+            throw $this->failed($provider, $e->getMessage(), $e); // made for a log: nothing that was sent is in it
         } catch (\Throwable $e) {
-            throw $this->failed($provider, $e::class . ': ' . $e->getMessage(), $e);
+            // Not its message: whatever the adapter holds may be in that, the code as well.
+            throw $this->failed($provider, $e::class . ' at ' . basename($e->getFile()) . ':' . $e->getLine(), $e);
         }
         if ($identity->provider !== $provider) {
             throw $this->failed($provider, 'its adapter named somebody of ' . self::word($identity->provider));

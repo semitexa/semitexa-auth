@@ -99,8 +99,8 @@ final class ProviderAnswersTest extends TestCase
         self::assertSame('application/json', $http->recorded()[0]->header('Accept'));
         [$options] = $http->recordedOptions();
         self::assertSame([false, 1], [$options->followRedirects, $options->retry->maxAttempts]);
-        self::assertLessThanOrEqual(10.0, $options->timeout);
-        self::assertLessThanOrEqual(1024 * 1024, $options->maxResponseBytes);
+        // verify:accept-test-change the two upper bounds became the values themselves: zero passed them
+        self::assertSame([10.0, 1024 * 1024], [$options->timeout, $options->maxResponseBytes]);
     }
 
     /** @return iterable<string, array{HttpResponse, string}> */
@@ -108,7 +108,9 @@ final class ProviderAnswersTest extends TestCase
     {
         yield 'an error with status 200, as GitHub answers' => [HttpResponse::make(200, '{"error":"bad_verification_code","error_description":"The code c-1 is wrong"}'), "the token: status 200, 'bad_verification_code'"];
         yield 'an error beside a token' => [HttpResponse::make(200, '{"error":"x","access_token":"t-1"}'), "the token: status 200, 'x'"];
-        yield 'a refusal' => [HttpResponse::make(401, '{"error":"invalid client\nforged"}'), "the token: status 401, 'invalid?client?forged'"];
+        yield 'a refusal' => [HttpResponse::make(401, '{"error":"invalid client\nforged"}'), 'the token: status 401, with an error that is no word'];
+        yield 'what was sent, said back' => [HttpResponse::make(401, '{"error":"secret"}'), 'the token: status 401, with an error that is no word'];
+        yield 'what was sent, as part of it' => [HttpResponse::make(401, '{"error":"no such code: c-1"}'), 'the token: status 401, with an error that is no word'];
         yield 'no token' => [HttpResponse::make(200, '{}'), 'the token: status 200'];
         yield 'a token that is no text' => [HttpResponse::make(200, '{"access_token":["t-1"]}'), 'the token: status 200'];
         yield 'a page' => [HttpResponse::make(200, '<html>c-1</html>'), 'the token: status 200'];
@@ -120,7 +122,7 @@ final class ProviderAnswersTest extends TestCase
     public function an_answer_without_a_token_says_why_and_nothing_of_what_was_sent(HttpResponse $answer, string $said): void
     {
         try {
-            ProviderCall::token((new FakeHttpClient())->queue($answer), 'https://one.example/token', ['code' => 'c-1', 'client_secret' => 's-1']);
+            ProviderCall::token((new FakeHttpClient())->queue($answer), 'https://one.example/token', ['code' => 'c-1', 'client_secret' => 'secret']);
             self::fail('no token came');
         } catch (ExternalSignInException $e) {
             self::assertSame([ExternalSignInRefusal::ProviderFailed, $said], [$e->why, $e->getMessage()]);

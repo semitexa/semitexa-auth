@@ -27,12 +27,12 @@ final class ProviderCall
      */
     public static function token(HttpClientInterface $http, string $url, #[\SensitiveParameter] array $fields): array
     {
-        $answer = self::json($http->postForm($url, $fields, ['Accept' => 'application/json'], self::options()), 'the token');
+        $answer = self::json($http->postForm($url, $fields, ['Accept' => 'application/json'], self::options()), 'the token', array_values($fields));
 
         // An error with status 200 is GitHub's way.
         return is_string($answer['access_token'] ?? null) && $answer['access_token'] !== '' && !isset($answer['error'])
             ? $answer
-            : throw self::failure('the token', 200, $answer);
+            : throw self::failure('the token', 200, $answer, array_values($fields));
     }
 
     /**
@@ -42,7 +42,7 @@ final class ProviderCall
      */
     public static function get(HttpClientInterface $http, string $url, #[\SensitiveParameter] string $accessToken, array $headers = []): array
     {
-        return self::json($http->get($url, ['Authorization' => 'Bearer ' . $accessToken] + $headers + ['Accept' => 'application/json'], self::options()), (string) parse_url($url, PHP_URL_PATH));
+        return self::json($http->get($url, ['Authorization' => 'Bearer ' . $accessToken] + $headers + ['Accept' => 'application/json'], self::options()), (string) parse_url($url, PHP_URL_PATH), [$accessToken]);
     }
 
     private static function options(): HttpCallOptions
@@ -50,19 +50,33 @@ final class ProviderCall
         return new HttpCallOptions(timeout: 10.0, connectTimeout: 5.0, maxResponseBytes: 1024 * 1024);
     }
 
-    /** @return array<mixed> */
-    private static function json(HttpResponse $response, string $what): array
+    /**
+     * @param list<string> $sent
+     * @return array<mixed>
+     */
+    private static function json(HttpResponse $response, string $what, #[\SensitiveParameter] array $sent): array
     {
         $answer = json_decode($response->body, true);
 
-        return is_array($answer) && $response->isSuccessful() ? $answer : throw self::failure($what, $response->status, is_array($answer) ? $answer : []);
+        return is_array($answer) && $response->isSuccessful() ? $answer : throw self::failure($what, $response->status, is_array($answer) ? $answer : [], $sent);
     }
 
-    /** @param array<mixed> $answer */
-    private static function failure(string $what, int $status, #[\SensitiveParameter] array $answer): ExternalSignInException
+    /**
+     * With the provider's own word for it where that is one, as RFC 6749 has them (`invalid_grant`), and not
+     * something of what was sent, said back.
+     *
+     * @param array<mixed> $answer
+     * @param list<string> $sent
+     */
+    private static function failure(string $what, int $status, #[\SensitiveParameter] array $answer, #[\SensitiveParameter] array $sent): ExternalSignInException
     {
-        $error = is_string($answer['error'] ?? null) ? substr((string) preg_replace('/[^A-Za-z0-9_.-]+/', '?', $answer['error']), 0, 64) : '';
+        $error = $answer['error'] ?? null;
+        $said = match (true) {
+            $error === null => '',
+            is_string($error) && preg_match('/^[a-z]+(_[a-z]+)*$/D', $error) === 1 && strlen($error) <= 64 && !in_array($error, $sent, true) => ", '{$error}'",
+            default => ', with an error that is no word',
+        };
 
-        return new ExternalSignInException(ExternalSignInRefusal::ProviderFailed, "{$what}: status {$status}" . ($error === '' ? '' : ", '{$error}'"));
+        return new ExternalSignInException(ExternalSignInRefusal::ProviderFailed, "{$what}: status {$status}{$said}");
     }
 }
